@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+scikit-learn
+pandas
+numpy
+joblib
+requests
+python-dotenv
+
+# extras for Docker/Kafka/Streamlit
+kafka-python
+streamlit
+aiokafka

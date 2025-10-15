@@ -1,0 +1,92 @@
+
+name: CI - Build, Test & Compose
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    services:
+      # No services here; we'll use docker-compose to start Kafka/Zookeeper if needed
+      # because kafka requires zookeeper; using docker-compose in the job.
+      # Services left empty intentionally.
+      _dummy: 
+        image: alpine
+        options: >-
+          --name dummy
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+
+      - name: Install pip dependencies (for unit tests)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest requests
+
+      - name: Run unit tests (pytest)
+        run: |
+          pytest -q
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v2
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v2
+
+      - name: Build Docker image for API
+        run: |
+          docker build -t traffic-congestion-api .
+
+      - name: Start docker-compose (Kafka + Zookeeper + API + consumer)
+        run: |
+          docker compose up -d --build
+          # wait for API to become available
+          for i in $(seq 1 30); do
+            sleep 2
+            if curl -sS http://localhost:8000/docs >/dev/null 2>&1; then
+              echo "API is up"
+              break
+            fi
+            echo "Waiting for API..."
+          done
+
+      - name: Smoke test API via HTTP (from runner)
+        run: |
+          echo "Posting sample payload to API"
+          python - <<'PY'
+import requests, time, json
+for i in range(5):
+    try:
+        r = requests.post("http://localhost:8000/predict", json={"avg_speed":15,"vehicle_count":120,"occupancy":0.7,"timestamp":"2025-10-16T08:30:00","rain":0})
+        print("Status:", r.status_code, "Body:", r.json())
+        if r.status_code==200:
+            break
+    except Exception as e:
+        print("Error:", e)
+    time.sleep(2)
+PY
+
+      - name: Run Streamlit health check
+        run: |
+          # Streamlit isn't required to be up in CI, but if it's running in compose we'll try to access it
+          set -e
+          if curl -sS http://localhost:8501/ >/dev/null 2>&1; then
+            echo "Streamlit UI reachable"
+          else
+            echo "Streamlit not reachable; continuing"
+          fi
+
+      - name: Tear down docker-compose
+        if: always()
+        run: |
+          docker compose down --volumes --remove-orphans
